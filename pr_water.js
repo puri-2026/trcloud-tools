@@ -1,0 +1,218 @@
+(async () => {
+  const APPROVAL_PATH = 'PRWH STOCK';
+  const BASE = location.origin + '/application/expense/';
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  async function waitFor(fn, t = 15000, msg = 'timeout') {
+    const s = Date.now();
+    while (Date.now() - s < t) { try { const v = fn(); if (v) return v; } catch (e) {} await sleep(250); }
+    throw new Error(msg);
+  }
+  function byText(d, txt, sel = 'a,button,li,span,label,div,td') {
+    const c = [...d.querySelectorAll(sel)].filter(e => vis(e) && (e.textContent || '').trim().includes(txt));
+    return c.filter(e => !c.some(o => o !== e && e.contains(o)))[0];
+  }
+  function click(el) {
+    el.scrollIntoView({ block: 'center' });
+    ['mousedown', 'mouseup', 'click'].forEach(t =>
+      el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: el.ownerDocument.defaultView })));
+  }
+  function btnIn(box, label, not) {
+    const c = [...box.querySelectorAll('button,a,.btn,input[type=button],input[type=submit],[role=button]')]
+      .filter(e => vis(e) && ((e.textContent || '') + ' ' + (e.value || '')).includes(label) && !(not && (e.textContent || '').includes(not)));
+    return c.filter(e => !c.some(o => o !== e && e.contains(o)))[0];
+  }
+  function clickBtn(start, label, not) {
+    let b = start;
+    while (b) { const el = btnIn(b, label, not); if (el) { click(el); return; } b = b.parentElement; }
+    throw new Error('ไม่เจอปุ่ม ' + label);
+  }
+  function setVal(el, v) {
+    const w = el.ownerDocument.defaultView;
+    const proto = el.tagName === 'TEXTAREA' ? w.HTMLTextAreaElement.prototype
+      : el.tagName === 'SELECT' ? w.HTMLSelectElement.prototype : w.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+    ['input', 'keyup', 'change'].forEach(t => el.dispatchEvent(new w.Event(t, { bubbles: true })));
+  }
+  async function typeAndPick(d, input, text, firstIfNoMatch) {
+    input.focus(); click(input); setVal(input, ''); setVal(input, text);
+    const cands = () => {
+      const c = [...d.querySelectorAll('.ui-menu-item,.select2-results__option,.dropdown-item,.tt-suggestion,li,a')]
+        .filter(e => vis(e) && e !== input && !e.contains(input));
+      return c.filter(e => !c.some(o => o !== e && e.contains(o)));
+    };
+    let opt;
+    try {
+      opt = await waitFor(() => cands().filter(e => (e.textContent || '').includes(text))[0], firstIfNoMatch ? 4000 : 8000, 'ไม่เจอตัวเลือก: ' + text);
+    } catch (e) {
+      if (!firstIfNoMatch) throw e;
+      opt = d.querySelector('.ui-menu-item,.select2-results__option,.tt-suggestion');
+      if (!opt) throw new Error('ไม่มีตัวเลือกขึ้นเลยสำหรับ: ' + text);
+    }
+    click(opt); await sleep(600);
+  }
+  function parseCSV(t) {
+    const rows = []; let r = [], c = '', q = false;
+    t = t.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (q) { if (ch === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === ',') { r.push(c); c = ''; }
+      else if (ch === '\n') { r.push(c); rows.push(r); r = []; c = ''; }
+      else c += ch;
+    }
+    if (c || r.length) { r.push(c); rows.push(r); }
+    return rows.filter(x => x.some(v => v.trim()));
+  }
+  const csvText = await new Promise(res => {
+    const b = document.createElement('button');
+    b.textContent = '📂 เลือกไฟล์ CSV';
+    b.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:999999;padding:16px 28px;font-size:20px;background:#e33;color:#fff;border:0;border-radius:8px';
+    b.onclick = () => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = '.csv,.txt';
+      i.onchange = () => i.files[0].text().then(t => { b.remove(); res(t); });
+      i.click();
+    };
+    document.body.appendChild(b);
+  });
+  const [head, ...data] = parseCSV(csvText);
+  const H = head.map(h => h.trim());
+  const gm = new Map();
+  data.forEach(r => {
+    const o = {}; H.forEach((h, i) => o[h] = (r[i] || '').trim());
+    if (!(o.project && o.supplier && o.code)) return;
+    const k = [o.project, o.supplier, o.note].join('|');
+    if (!gm.has(k)) gm.set(k, { project: o.project, supplier: o.supplier, note: o.note, items: [] });
+    gm.get(k).items.push({ code: o.code, qty: o.qty });
+  });
+  const JOBS = [...gm.values()];
+  console.log('พบ', JOBS.length, 'ใบ', JOBS);
+  if (!JOBS.length) { alert('ไม่พบข้อมูลใน CSV (เช็คหัวคอลัมน์: project,supplier,note,code,qty)'); return; }
+  const ans = (prompt('พบ ' + JOBS.length + ' ใบ\nเริ่มจากบรรทัดที่เท่าไหร่ (ว่าง = 1)\nถ้าบรรทัดนั้นสร้าง PR ไปแล้วค้างสถานะ New ให้ใส่ r ต่อท้าย เช่น 1r', '1') || '1').trim();
+  const mm = ans.match(/^(\d+)\s*(r?)$/i);
+  if (!mm) { alert('รูปแบบไม่ถูกต้อง'); return; }
+  const START_AT = Math.max(1, parseInt(mm[1], 10));
+  const RESUME = !!mm[2];
+
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:100000;background:#222;color:#fff;font:14px sans-serif;padding:8px 12px;border-radius:8px;box-shadow:0 2px 10px #0008;display:flex;gap:10px;align-items:center;max-width:70vw';
+  const msg = document.createElement('span');
+  const eye = document.createElement('button');
+  eye.textContent = '👁 ดู';
+  eye.style.cssText = 'cursor:pointer;border:0;border-radius:6px;padding:4px 10px';
+  bar.appendChild(msg); bar.appendChild(eye);
+  document.body.appendChild(bar);
+  const fr = document.createElement('iframe');
+  document.body.appendChild(fr);
+  const SC = Math.min(1, (innerWidth - 10) / 1500);
+  let shown = false;
+  function show(on) {
+    shown = on;
+    fr.style.cssText = on
+      ? 'position:fixed;top:0;left:0;width:1500px;height:' + Math.floor(innerHeight / SC) + 'px;transform-origin:0 0;transform:scale(' + SC + ');z-index:99999;background:#fff;border:3px solid #e33;box-shadow:0 0 30px #000'
+      : 'position:fixed;top:0;left:-20000px;width:1500px;height:900px;border:0';
+    eye.textContent = on ? '🙈 ซ่อน' : '👁 ดู';
+  }
+  eye.onclick = () => show(!shown);
+  show(false);
+  const hook = () => { try { fr.contentWindow.confirm = () => true; fr.contentWindow.alert = () => {}; } catch (e) {} };
+  fr.addEventListener('load', hook);
+  const D = () => fr.contentDocument;
+  async function go(url) {
+    fr.src = url; await sleep(800);
+    await waitFor(() => D() && D().readyState === 'complete' && D().body, 20000, 'โหลดหน้าไม่สำเร็จ');
+    hook(); await sleep(800);
+  }
+
+  async function createPR(job) {
+    await go(BASE + 'pr.php');
+    click(await waitFor(() => byText(D(), 'เพิ่มรายการ', 'a,button'), 10000, 'ไม่เจอปุ่มเพิ่มรายการ'));
+    await waitFor(() => fr.contentWindow.location.href.includes('manage-pr.php'), 15000, 'ไม่เข้าหน้า manage-pr');
+    await sleep(2000); hook();
+    const d = D();
+    const lbl = byText(d, 'หมวดหมู่', 'div,span,label,td');
+    let row = lbl; while (row && row.querySelectorAll('input').length < 3) row = row.parentElement;
+    const cat = [...row.querySelectorAll('input')].filter(vis);
+    await typeAndPick(d, cat[1], job.project);
+    const sup = [...d.querySelectorAll('input,textarea')].find(e => vis(e) && /ใส่ชื่อเต็ม|ค้นหา/.test(e.placeholder || ''))
+      || [...d.querySelectorAll('input')].find(e => vis(e) && /ชื่อ|name/i.test(e.name || e.id || ''));
+    await typeAndPick(d, sup, job.supplier, true);
+    await waitFor(() => d.body.textContent.includes(job.supplier), 8000, 'รหัสคู่ค้าไม่ขึ้นในเอกสาร');
+    for (let n = 0; n < job.items.length; n++) {
+      const it = job.items[n];
+      const getRows = () => [...d.querySelectorAll('tr')].filter(x => !x.querySelector('tr') && x.textContent.includes('L/N'));
+      if (n > 0) {
+        const before = getRows().length;
+        click(await waitFor(() => byText(d, 'เพิ่มรายการ', 'button,a,div,span'), 5000, 'ไม่เจอปุ่มเพิ่มรายการสินค้า'));
+        await waitFor(() => getRows().length > before, 8000, 'แถวสินค้าใหม่ไม่ขึ้น (รายการที่ ' + (n + 1) + ')');
+        await sleep(500);
+      }
+      const r = getRows()[n];
+      const inputs = [...r.querySelectorAll('input,select')].filter(e => vis(e) && e.type !== 'hidden');
+      await typeAndPick(d, inputs[0], it.code);
+      await sleep(800);
+      const qty = [...r.querySelectorAll('input')].filter(e => vis(e) && e !== inputs[0])
+        .find(e => /qty|amount|quan|จำนวน/i.test((e.name || '') + (e.id || '')))
+        || [...r.querySelectorAll('input')].filter(e => vis(e) && e !== inputs[0] && /^[\d.,]*$/.test(e.value))[0];
+      setVal(qty, String(it.qty)); qty.blur();
+      await sleep(300);
+    }
+    const noteBox = [...d.querySelectorAll('textarea')].find(t => vis(t) && /หมายเหตุ/.test(t.placeholder || ''));
+    if (!noteBox) throw new Error('ไม่เจอช่องหมายเหตุ (ไม่แตะช่องที่อยู่)');
+    setVal(noteBox, job.note);
+    click(byText(d, 'บันทึก', 'button,a'));
+    await waitFor(() => /pr\.php(\?|$)/.test(fr.contentWindow.location.href) && !fr.contentWindow.location.href.includes('manage'),
+      20000, 'บันทึกแล้วไม่กลับหน้า list (อาจมีช่องที่ยังไม่ครบ)');
+    await sleep(1500);
+  }
+
+  async function sendAndApprove(job) {
+    await go(BASE + 'pr.php');
+    const d = D();
+    const rowEl = await waitFor(() => [...d.querySelectorAll('tr')].find(r => vis(r) && !r.querySelector('tr') && r.textContent.includes(job.supplier)), 15000, 'ไม่เจอแถว PR');
+    if (!rowEl.textContent.includes('New')) throw new Error('แถวบนสุดไม่ใช่ PR สถานะ New');
+    const caret = rowEl.querySelector('.dropdown-toggle,[data-toggle="dropdown"],[data-bs-toggle="dropdown"]');
+    click(caret); await sleep(500);
+    click(await waitFor(() => byText(d, 'เปลี่ยนสถานะ', 'a,li,span'), 5000, 'ไม่เจอเมนูเปลี่ยนสถานะ'));
+    const lab = await waitFor(() => byText(d, 'เปลี่ยนสถานะเป็น', 'div,span,label,p,h4,h5,td'), 8000, 'ไม่เจอหน้าต่างเปลี่ยนสถานะ');
+    let box = lab; while (box && !box.querySelector('select')) box = box.parentElement;
+    if (!box) throw new Error('ไม่เจอ dropdown ในหน้าต่างเปลี่ยนสถานะ');
+    const sel = box.querySelector('select');
+    const opt = [...sel.options].find(o => o.text.trim() === 'Sent');
+    if (!opt) throw new Error('ไม่มีตัวเลือก Sent');
+    setVal(sel, opt.value);
+    await sleep(400);
+    if (sel.options[sel.selectedIndex].text.trim() !== 'Sent') throw new Error('เลือก Sent ไม่ติด');
+    clickBtn(sel, 'เปลี่ยนสถานะ', 'เป็น');
+    await sleep(2500);
+    await go(BASE + 'pr.php');
+    const d2 = D();
+    const row2 = await waitFor(() => [...d2.querySelectorAll('tr')].find(r => vis(r) && !r.querySelector('tr') && r.textContent.includes(job.supplier) && r.textContent.includes('Sent')), 15000, 'สถานะยังไม่เป็น Sent');
+    click(byText(row2, 'Select', 'a,button,span'));
+    const sel2 = await waitFor(() => [...d2.querySelectorAll('select')].find(s => vis(s) && [...s.options].some(o => o.text.includes(APPROVAL_PATH))), 8000, 'ไม่เจอ approval path');
+    setVal(sel2, [...sel2.options].find(o => o.text.includes(APPROVAL_PATH)).value);
+    await sleep(500);
+    clickBtn(sel2, 'Save');
+    await sleep(2500);
+  }
+
+  let done = 0;
+  for (let i = START_AT - 1; i < JOBS.length; i++) {
+    const job = JOBS[i];
+    msg.textContent = 'PR Water: กำลังทำใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.project + ' ' + job.items.length + ' รายการ)';
+    try {
+      if (!(RESUME && i === START_AT - 1)) await createPR(job);
+      await sendAndApprove(job);
+      done++;
+      console.log('✅ เสร็จบรรทัด', i + 1);
+    } catch (e) {
+      console.error('❌ หยุดที่บรรทัด', i + 1, e.message);
+      msg.textContent = '❌ หยุดที่บรรทัด ' + (i + 1) + ' : ' + e.message; show(true);
+      alert('หยุดที่บรรทัด ' + (i + 1) + ' (' + job.project + '): ' + e.message + '\n\nทำสำเร็จแล้ว ' + done + ' ใบ\nตรวจในระบบก่อนว่าใบนี้ถูกสร้างไปแล้วหรือยัง ก่อนรันต่อด้วย START_AT = ' + (i + 1));
+      return;
+    }
+  }
+  fr.remove(); bar.remove();
+  alert('เสร็จทั้งหมด ' + done + ' ใบ จาก ' + JOBS.length + ' บรรทัดใน CSV');
+})();
