@@ -52,10 +52,17 @@
         const p = c.find(exact);
         if (p) return p;
         return Date.now() - t0 > 1500 ? c.find(e => (e.textContent || '').includes(text)) : null;
-      }, firstIfNoMatch ? 4000 : 8000, 'ไม่เจอตัวเลือก: ' + text);
+      }, firstIfNoMatch ? 5000 : 8000, 'ไม่เจอตัวเลือก: ' + text);
     } catch (e) {
       if (!firstIfNoMatch) throw e;
-      opt = d.querySelector('.ui-menu-item,.select2-results__option,.tt-suggestion');
+      opt = [...d.querySelectorAll('.ui-menu-item,.select2-results__option,.tt-suggestion')].find(vis);
+      if (!opt) {
+        const ir = input.getBoundingClientRect();
+        opt = cands().filter(e => {
+          const r = e.getBoundingClientRect();
+          return r.top >= ir.bottom - 3 && r.top - ir.bottom < 150 && Math.abs(r.left - ir.left) < 400 && (e.textContent || '').trim().length > 3;
+        }).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+      }
       if (!opt) throw new Error('ไม่มีตัวเลือกขึ้นเลยสำหรับ: ' + text);
     }
     click(opt); await sleep(600);
@@ -174,21 +181,16 @@
     if (!cat.some(e => (e.value || '').includes(job.dept))) throw new Error('แผนกไม่ติดหลังเลือก (' + job.dept + ')');
     const fields = () => [...d.querySelectorAll('input,textarea,[contenteditable="true"]')]
       .filter(e => vis(e) && !/^(hidden|checkbox|radio|button|submit|file)$/.test(e.type || ''));
-    let sup = null;
-    const cl = byText(d, 'รหัสคู่ค้า', '*');
-    if (cl) {
-      let cb = cl;
-      while (cb && !fields().some(e => cb.contains(e))) cb = cb.parentElement;
-      sup = cb && fields().find(e => cb.contains(e));
-    }
-    if (!sup) {
-      const all = fields(); const li = all.indexOf(cat[cat.length - 1]);
-      if (li >= 0) sup = all[li + 1];
-    }
-    if (!sup) sup = fields().find(e => /ใส่ชื่อเต็ม|ค้นหา/.test(e.placeholder || ''));
-    if (!sup) throw new Error('ไม่เจอช่องรหัสคู่ค้า | ช่องที่เห็น: ' + fields().slice(0, 14).map(e => (e.name || e.id || '-') + '/' + (e.placeholder || '-') + '/' + (e.type || e.tagName)).join(' ; '));
+    const fieldNear = label => {
+      const l = byText(d, label, '*');
+      if (!l) return null;
+      let cb = l; while (cb && !fields().some(e => cb.contains(e))) cb = cb.parentElement;
+      return cb && fields().find(e => cb.contains(e));
+    };
+    const sup = fieldNear('องค์กร') || fieldNear('รหัสคู่ค้า') || fields().find(e => /ใส่ชื่อเต็ม|ค้นหา/.test(e.placeholder || ''));
+    if (!sup) throw new Error('ไม่เจอช่ององค์กร/รหัสคู่ค้า | ช่องที่เห็น: ' + fields().slice(0, 14).map(e => (e.name || e.id || '-') + '/' + (e.placeholder || '-') + '/' + (e.type || e.tagName)).join(' ; '));
     await typeAndPick(d, sup, job.supplier, true);
-    await waitFor(() => (sup.value || '').includes(job.supplier) || d.body.textContent.includes(job.supplier), 8000, 'รหัสคู่ค้าไม่ขึ้นในเอกสาร');
+    await waitFor(() => fields().some(e => e.tagName === 'TEXTAREA' && !/หมายเหตุ/.test(e.placeholder || '') && (e.value || '').length > 8), 8000, 'เลือกคู่ค้าแล้วแต่ที่อยู่ไม่ขึ้น (อาจเลือกผิดหรือไม่ติด)');
     await sleep(1500);
     for (let n = 0; n < job.items.length; n++) {
       const it = job.items[n];
