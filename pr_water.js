@@ -1,5 +1,6 @@
 (async () => {
   const APPROVAL_PATH = 'PRWH STOCK';
+  const DEFAULT_DEPT = 'TKQC';
   const BASE = location.origin + '/application/expense/';
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
@@ -35,6 +36,7 @@
     ['input', 'keyup', 'change'].forEach(t => el.dispatchEvent(new w.Event(t, { bubbles: true })));
   }
   async function typeAndPick(d, input, text, firstIfNoMatch) {
+    if (!input) throw new Error('ไม่เจอช่องที่จะพิมพ์: ' + text);
     input.focus(); click(input); setVal(input, ''); setVal(input, text);
     const cands = () => {
       const c = [...d.querySelectorAll('.ui-menu-item,.select2-results__option,.dropdown-item,.tt-suggestion,li,a')]
@@ -43,13 +45,33 @@
     };
     let opt;
     try {
-      opt = await waitFor(() => cands().filter(e => (e.textContent || '').includes(text))[0], firstIfNoMatch ? 4000 : 8000, 'ไม่เจอตัวเลือก: ' + text);
+      const t0 = Date.now();
+      const exact = e => { const t = (e.textContent || '').trim(); return t === text || t.startsWith(text + ':') || t.startsWith(text + ' ') || t.startsWith('[' + text + ']'); };
+      opt = await waitFor(() => {
+        const c = cands();
+        const p = c.find(exact);
+        if (p) return p;
+        return Date.now() - t0 > 1500 ? c.find(e => (e.textContent || '').includes(text)) : null;
+      }, firstIfNoMatch ? 4000 : 8000, 'ไม่เจอตัวเลือก: ' + text);
     } catch (e) {
       if (!firstIfNoMatch) throw e;
       opt = d.querySelector('.ui-menu-item,.select2-results__option,.tt-suggestion');
       if (!opt) throw new Error('ไม่มีตัวเลือกขึ้นเลยสำหรับ: ' + text);
     }
     click(opt); await sleep(600);
+  }
+  function normDate(v) {
+    v = (v || '').trim(); if (!v) return '';
+    let m = v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/), dd, mo, yy;
+    if (m) { dd = m[1]; mo = m[2]; yy = +m[3]; }
+    else {
+      m = v.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
+      if (!m) return null;
+      yy = +m[1]; mo = m[2]; dd = m[3];
+    }
+    if (yy > 2400) yy -= 543;
+    if (+mo < 1 || +mo > 12 || +dd < 1 || +dd > 31) return null;
+    return String(dd).padStart(2, '0') + '/' + String(mo).padStart(2, '0') + '/' + yy;
   }
   function parseCSV(t) {
     const rows = []; let r = [], c = '', q = false;
@@ -77,15 +99,19 @@
     document.body.appendChild(b);
   });
   const [head, ...data] = parseCSV(csvText);
-  const H = head.map(h => h.trim());
-  const gm = new Map();
-  data.forEach(r => {
+  const H = head.map(h => h.trim().toLowerCase());
+  const gm = new Map(); const badDates = [];
+  data.forEach((r, ri) => {
     const o = {}; H.forEach((h, i) => o[h] = (r[i] || '').trim());
-    if (!(o.project && o.supplier && o.code)) return;
-    const k = [o.project, o.supplier, o.note].join('|');
-    if (!gm.has(k)) gm.set(k, { project: o.project, supplier: o.supplier, note: o.note, items: [] });
+    if (!(o.supplier && o.code)) return;
+    const dept = o.dept || DEFAULT_DEPT;
+    const date = normDate(o.date);
+    if (date === null) { badDates.push('แถว ' + (ri + 2) + ': ' + o.date); return; }
+    const k = [dept, o.supplier, o.note, date].join('|');
+    if (!gm.has(k)) gm.set(k, { dept: dept, supplier: o.supplier, note: o.note, date: date, items: [] });
     gm.get(k).items.push({ code: o.code, qty: o.qty });
   });
+  if (badDates.length) { alert('วันที่ในไฟล์ไม่ถูกรูปแบบ (ใช้ วว/ดด/ปปปป เช่น 22/12/2026)\n' + badDates.join('\n')); return; }
   const JOBS = [...gm.values()];
   console.log('พบ', JOBS.length, 'ใบ', JOBS);
   if (!JOBS.length) { alert('ไม่พบข้อมูลใน CSV (เช็คหัวคอลัมน์: project,supplier,note,code,qty)'); return; }
@@ -134,11 +160,27 @@
     const lbl = byText(d, 'หมวดหมู่', 'div,span,label,td');
     let row = lbl; while (row && row.querySelectorAll('input').length < 3) row = row.parentElement;
     const cat = [...row.querySelectorAll('input')].filter(vis);
-    await typeAndPick(d, cat[1], job.project);
-    const sup = [...d.querySelectorAll('input,textarea')].find(e => vis(e) && /ใส่ชื่อเต็ม|ค้นหา/.test(e.placeholder || ''))
-      || [...d.querySelectorAll('input')].find(e => vis(e) && /ชื่อ|name/i.test(e.name || e.id || ''));
+    const deptBox = cat.find(e => /แผนก/.test(e.placeholder || '')) || cat[1];
+    if (!deptBox) throw new Error('ไม่เจอช่องแผนก');
+    await typeAndPick(d, deptBox, job.dept);
+    const fields = () => [...d.querySelectorAll('input,textarea,[contenteditable="true"]')]
+      .filter(e => vis(e) && !/^(hidden|checkbox|radio|button|submit|file)$/.test(e.type || ''));
+    let sup = null;
+    const cl = byText(d, 'รหัสคู่ค้า', '*');
+    if (cl) {
+      let cb = cl;
+      while (cb && !fields().some(e => cb.contains(e))) cb = cb.parentElement;
+      sup = cb && fields().find(e => cb.contains(e));
+    }
+    if (!sup) {
+      const all = fields(); const li = all.indexOf(cat[cat.length - 1]);
+      if (li >= 0) sup = all[li + 1];
+    }
+    if (!sup) sup = fields().find(e => /ใส่ชื่อเต็ม|ค้นหา/.test(e.placeholder || ''));
+    if (!sup) throw new Error('ไม่เจอช่องรหัสคู่ค้า | ช่องที่เห็น: ' + fields().slice(0, 14).map(e => (e.name || e.id || '-') + '/' + (e.placeholder || '-') + '/' + (e.type || e.tagName)).join(' ; '));
     await typeAndPick(d, sup, job.supplier, true);
-    await waitFor(() => d.body.textContent.includes(job.supplier), 8000, 'รหัสคู่ค้าไม่ขึ้นในเอกสาร');
+    await waitFor(() => (sup.value || '').includes(job.supplier) || d.body.textContent.includes(job.supplier), 8000, 'รหัสคู่ค้าไม่ขึ้นในเอกสาร');
+    await sleep(1500);
     for (let n = 0; n < job.items.length; n++) {
       const it = job.items[n];
       const getRows = () => [...d.querySelectorAll('tr')].filter(x => !x.querySelector('tr') && x.textContent.includes('L/N'));
@@ -148,19 +190,29 @@
         await waitFor(() => getRows().length > before, 8000, 'แถวสินค้าใหม่ไม่ขึ้น (รายการที่ ' + (n + 1) + ')');
         await sleep(500);
       }
-      const r = getRows()[n];
-      const inputs = [...r.querySelectorAll('input,select')].filter(e => vis(e) && e.type !== 'hidden');
+      const r = await waitFor(() => getRows()[n], 8000, 'ไม่เจอแถวสินค้าที่ ' + (n + 1));
+      const inputs = [await waitFor(() => [...r.querySelectorAll('input,select')].filter(e => vis(e) && e.type !== 'hidden')[0], 6000, 'ไม่เจอช่องรหัสสินค้า')];
       await typeAndPick(d, inputs[0], it.code);
       await sleep(800);
       const qty = [...r.querySelectorAll('input')].filter(e => vis(e) && e !== inputs[0])
         .find(e => /qty|amount|quan|จำนวน/i.test((e.name || '') + (e.id || '')))
         || [...r.querySelectorAll('input')].filter(e => vis(e) && e !== inputs[0] && /^[\d.,]*$/.test(e.value))[0];
+      if (!qty) throw new Error('ไม่เจอช่องจำนวน');
       setVal(qty, String(it.qty)); qty.blur();
       await sleep(300);
     }
     const noteBox = [...d.querySelectorAll('textarea')].find(t => vis(t) && /หมายเหตุ/.test(t.placeholder || ''));
     if (!noteBox) throw new Error('ไม่เจอช่องหมายเหตุ (ไม่แตะช่องที่อยู่)');
     setVal(noteBox, job.note);
+    if (job.date) {
+      const dl = byText(d, 'วันที่เอกสาร', 'div,span,label,td');
+      let db = dl; while (db && !db.querySelector('input')) db = db.parentElement;
+      const di = db && [...db.querySelectorAll('input')].find(e => vis(e) && e.type !== 'hidden');
+      if (!di) throw new Error('ไม่เจอช่องวันที่เอกสาร');
+      di.focus(); setVal(di, job.date); di.blur();
+      await sleep(500);
+      if (di.value !== job.date) throw new Error('ใส่วันที่ไม่ติด (ช่องแสดง ' + di.value + ' ต้องการ ' + job.date + ')');
+    }
     click(byText(d, 'บันทึก', 'button,a'));
     await waitFor(() => /pr\.php(\?|$)/.test(fr.contentWindow.location.href) && !fr.contentWindow.location.href.includes('manage'),
       20000, 'บันทึกแล้วไม่กลับหน้า list (อาจมีช่องที่ยังไม่ครบ)');
@@ -200,7 +252,7 @@
   let done = 0;
   for (let i = START_AT - 1; i < JOBS.length; i++) {
     const job = JOBS[i];
-    msg.textContent = 'PR Water: กำลังทำใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.project + ' ' + job.items.length + ' รายการ)';
+    msg.textContent = 'PR Water: กำลังทำใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.dept + ' ' + (job.date || '') + ' ' + job.items.length + ' รายการ)';
     try {
       if (!(RESUME && i === START_AT - 1)) await createPR(job);
       await sendAndApprove(job);
@@ -209,7 +261,7 @@
     } catch (e) {
       console.error('❌ หยุดที่บรรทัด', i + 1, e.message);
       msg.textContent = '❌ หยุดที่บรรทัด ' + (i + 1) + ' : ' + e.message; show(true);
-      alert('หยุดที่บรรทัด ' + (i + 1) + ' (' + job.project + '): ' + e.message + '\n\nทำสำเร็จแล้ว ' + done + ' ใบ\nตรวจในระบบก่อนว่าใบนี้ถูกสร้างไปแล้วหรือยัง ก่อนรันต่อด้วย START_AT = ' + (i + 1));
+      alert('หยุดที่บรรทัด ' + (i + 1) + ' (' + job.supplier + '): ' + e.message + '\n\nทำสำเร็จแล้ว ' + done + ' ใบ\nตรวจในระบบก่อนว่าใบนี้ถูกสร้างไปแล้วหรือยัง ก่อนรันต่อด้วย START_AT = ' + (i + 1));
       return;
     }
   }
