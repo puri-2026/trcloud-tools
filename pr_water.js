@@ -127,11 +127,11 @@
   const JOBS = [...gm.values()];
   console.log('พบ', JOBS.length, 'ใบ', JOBS);
   if (!JOBS.length) { alert('ไม่พบข้อมูลใน CSV (เช็คหัวคอลัมน์: project,supplier,note,code,qty)'); return; }
-  const ans = (prompt('พบ ' + JOBS.length + ' ใบ\nเริ่มจากบรรทัดที่เท่าไหร่ (ว่าง = 1)\nถ้าบรรทัดนั้นสร้าง PR ไปแล้วค้างสถานะ New ให้ใส่ r ต่อท้าย เช่น 1r', '1') || '1').trim();
-  const mm = ans.match(/^(\d+)\s*(r?)$/i);
+  const ans = (prompt('พบ ' + JOBS.length + ' ใบ\nเริ่มจากบรรทัดที่เท่าไหร่ (ว่าง = 1)\nถ้าบรรทัดนั้นสร้าง PR ไปแล้วค้างสถานะ New ให้ใส่ r ต่อท้าย เช่น 1r\nถ้าค้างหลายใบติดกัน ใส่ r ตามด้วยจำนวนใบ เช่น 1r3', '1') || '1').trim();
+  const mm = ans.match(/^(\d+)\s*(r(\d*))?$/i);
   if (!mm) { alert('รูปแบบไม่ถูกต้อง'); return; }
   const START_AT = Math.max(1, parseInt(mm[1], 10));
-  const RESUME = !!mm[2];
+  const RESUME_N = mm[2] ? (parseInt(mm[3], 10) || 1) : 0;
 
   const bar = document.createElement('div');
   bar.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:100000;background:#222;color:#fff;font:14px sans-serif;padding:8px 12px;border-radius:8px;box-shadow:0 2px 10px #0008;display:flex;gap:10px;align-items:center;max-width:70vw';
@@ -164,7 +164,7 @@
     hook(); await sleep(800);
   }
 
-  let step = '', saved = false, curDoc = '';
+  let step = '', saved = false, curDoc = '', emp = '';
   async function createPR(job) {
     step = 'เปิดฟอร์มใหม่'; saved = false; curDoc = '';
     await go(BASE + 'pr.php');
@@ -178,6 +178,7 @@
       return r ? [...r.querySelectorAll('input')].filter(vis) : [];
     };
     let cat = getCat();
+    emp = ((cat[0] && cat[0].value) || '').trim();
     const deptBox = cat.find(e => /แผนก/.test(e.placeholder || '')) || cat[1];
     if (!deptBox) throw new Error('ไม่เจอช่องแผนก');
     step = 'เลือกแผนก';
@@ -248,12 +249,17 @@
     step = 'เปิดรายการ PR';
     await go(BASE + 'pr.php');
     const d = D();
-    const rowEl = await waitFor(() => [...d.querySelectorAll('tr')].find(r => vis(r) && !r.querySelector('tr') && /\bNew\b/.test(r.textContent)), 15000, 'ไม่เจอแถว PR สถานะ New');
+    const caretOf = r => r.querySelector('.dropdown-toggle,[data-toggle="dropdown"],[data-bs-toggle="dropdown"]')
+      || [...r.querySelectorAll('button,a')].filter(e => vis(e) && !(e.textContent || '').trim()).pop();
+    const mine = r => (!emp || r.textContent.toLowerCase().includes(emp.toLowerCase())) && r.textContent.includes(job.dept);
+    const rowsNew = () => [...d.querySelectorAll('tr')].filter(r => vis(r) && !r.querySelector('tr') && /\bNew\b/.test(r.textContent));
+    await waitFor(() => rowsNew().length, 15000, 'ไม่เจอแถว PR สถานะ New');
+    const rowEl = rowsNew().find(r => mine(r) && caretOf(r));
+    if (!rowEl) throw new Error('ไม่เจอแถว New ของเราที่มีปุ่มเมนู ▼ | โครงสร้างแถวแรก: ' + rowsNew()[0].innerHTML.replace(/\s+/g, ' ').slice(-500));
     const docNo = (rowEl.textContent.match(/PR[A-Z]{1,4}\d{6,}/) || [''])[0];
     curDoc = docNo;
     step = 'เปลี่ยนสถานะเป็น Sent';
-    const caret = rowEl.querySelector('.dropdown-toggle,[data-toggle="dropdown"],[data-bs-toggle="dropdown"]');
-    click(caret); await sleep(500);
+    click(caretOf(rowEl)); await sleep(500);
     click(await waitFor(() => byText(d, 'เปลี่ยนสถานะ', 'a,li,span'), 5000, 'ไม่เจอเมนูเปลี่ยนสถานะ'));
     const lab = await waitFor(() => byText(d, 'เปลี่ยนสถานะเป็น', 'div,span,label,p,h4,h5,td'), 8000, 'ไม่เจอหน้าต่างเปลี่ยนสถานะ');
     let box = lab; while (box && !box.querySelector('select')) box = box.parentElement;
@@ -308,7 +314,7 @@
     msg.textContent = 'PR Water: ใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.dept + ' ' + (job.date || '') + ' ' + job.items.length + ' รายการ)  สำเร็จ ' + done + ' พลาด ' + (results.length - done);
     const rec = { i: i + 1, job: job, ok: false };
     try {
-      if (RESUME && i === START_AT - 1) { saved = true; curDoc = ''; } else await createPR(job);
+      if (i >= START_AT - 1 && i < START_AT - 1 + RESUME_N) { saved = true; curDoc = ''; } else await createPR(job);
       rec.doc = await sendAndApprove(job);
       rec.ok = true; done++; consec = 0;
       console.log('✅ ใบที่', i + 1, rec.doc);
