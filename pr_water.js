@@ -39,8 +39,13 @@
     if (!input) throw new Error('ไม่เจอช่องที่จะพิมพ์: ' + text);
     input.focus(); click(input); setVal(input, ''); setVal(input, text);
     const cands = () => {
+      const ir = input.getBoundingClientRect();
       const c = [...d.querySelectorAll('.ui-menu-item,.select2-results__option,.dropdown-item,.tt-suggestion,li,a')]
-        .filter(e => vis(e) && e !== input && !e.contains(input));
+        .filter(e => {
+          if (!vis(e) || e === input || e.contains(input)) return false;
+          const r = e.getBoundingClientRect();
+          return r.top >= ir.bottom - 3 && r.top - ir.bottom < 700 && r.left < ir.right + 50 && r.right > ir.left - 50;
+        });
       return c.filter(e => !c.some(o => o !== e && e.contains(o)));
     };
     let opt;
@@ -175,7 +180,7 @@
     await typeAndPick(d, deptBox, job.dept);
     /* เลือกแผนกแล้วหน้าอาจโหลดใหม่ ต้องดึง document ใหม่ก่อนทำต่อ */
     await sleep(2500);
-    await waitFor(() => D() && D().readyState === 'complete' && D().body && D().body.textContent.includes('รหัสคู่ค้า'), 20000, 'หน้าไม่พร้อมหลังเลือกแผนก');
+    await waitFor(() => D() && D().readyState === 'complete' && D().body && D().body.textContent.includes('รหัสคู่ค้า'), 20000, 'หน้าไม่พร้อมหลังเลือกแผนก (หน้านี้: ' + (fr.contentWindow.location.pathname || '?') + ')');
     hook(); d = D(); await sleep(800);
     cat = getCat();
     if (!cat.some(e => (e.value || '').includes(job.dept))) throw new Error('แผนกไม่ติดหลังเลือก (' + job.dept + ')');
