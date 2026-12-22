@@ -156,13 +156,22 @@
     click(await waitFor(() => byText(D(), 'เพิ่มรายการ', 'a,button'), 10000, 'ไม่เจอปุ่มเพิ่มรายการ'));
     await waitFor(() => fr.contentWindow.location.href.includes('manage-pr.php'), 15000, 'ไม่เข้าหน้า manage-pr');
     await sleep(2000); hook();
-    const d = D();
-    const lbl = byText(d, 'หมวดหมู่', 'div,span,label,td');
-    let row = lbl; while (row && row.querySelectorAll('input').length < 3) row = row.parentElement;
-    const cat = [...row.querySelectorAll('input')].filter(vis);
+    let d = D();
+    const getCat = () => {
+      const l = byText(d, 'หมวดหมู่', 'div,span,label,td');
+      let r = l; while (r && r.querySelectorAll('input').length < 3) r = r.parentElement;
+      return r ? [...r.querySelectorAll('input')].filter(vis) : [];
+    };
+    let cat = getCat();
     const deptBox = cat.find(e => /แผนก/.test(e.placeholder || '')) || cat[1];
     if (!deptBox) throw new Error('ไม่เจอช่องแผนก');
     await typeAndPick(d, deptBox, job.dept);
+    /* เลือกแผนกแล้วหน้าอาจโหลดใหม่ ต้องดึง document ใหม่ก่อนทำต่อ */
+    await sleep(2500);
+    await waitFor(() => D() && D().readyState === 'complete' && D().body && D().body.textContent.includes('รหัสคู่ค้า'), 20000, 'หน้าไม่พร้อมหลังเลือกแผนก');
+    hook(); d = D(); await sleep(800);
+    cat = getCat();
+    if (!cat.some(e => (e.value || '').includes(job.dept))) throw new Error('แผนกไม่ติดหลังเลือก (' + job.dept + ')');
     const fields = () => [...d.querySelectorAll('input,textarea,[contenteditable="true"]')]
       .filter(e => vis(e) && !/^(hidden|checkbox|radio|button|submit|file)$/.test(e.type || ''));
     let sup = null;
