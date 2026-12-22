@@ -120,8 +120,8 @@
     const date = normDate(o.date);
     if (date === null) { badDates.push('แถว ' + (ri + 2) + ': ' + o.date); return; }
     const k = [dept, o.supplier, o.note, date].join('|');
-    if (!gm.has(k)) gm.set(k, { dept: dept, supplier: o.supplier, note: o.note, date: date, items: [] });
-    gm.get(k).items.push({ code: o.code, qty: o.qty });
+    if (!gm.has(k)) gm.set(k, { dept: dept, supplier: o.supplier, note: o.note, date: date, items: [], rows: [] });
+    gm.get(k).items.push({ code: o.code, qty: o.qty }); gm.get(k).rows.push(ri + 2);
   });
   if (badDates.length) { alert('วันที่ในไฟล์ไม่ถูกรูปแบบ (ใช้ วว/ดด/ปปปป เช่น 22/12/2026)\n' + badDates.join('\n')); return; }
   const JOBS = [...gm.values()];
@@ -158,12 +158,15 @@
   fr.addEventListener('load', hook);
   const D = () => fr.contentDocument;
   async function go(url) {
+    try { fr.contentWindow.onbeforeunload = null; } catch (e) {}
     fr.src = url; await sleep(800);
     await waitFor(() => D() && D().readyState === 'complete' && D().body, 20000, 'โหลดหน้าไม่สำเร็จ');
     hook(); await sleep(800);
   }
 
+  let step = '', saved = false, curDoc = '';
   async function createPR(job) {
+    step = 'เปิดฟอร์มใหม่'; saved = false; curDoc = '';
     await go(BASE + 'pr.php');
     click(await waitFor(() => byText(D(), 'เพิ่มรายการ', 'a,button'), 10000, 'ไม่เจอปุ่มเพิ่มรายการ'));
     await waitFor(() => fr.contentWindow.location.href.includes('manage-pr.php'), 15000, 'ไม่เข้าหน้า manage-pr');
@@ -177,6 +180,7 @@
     let cat = getCat();
     const deptBox = cat.find(e => /แผนก/.test(e.placeholder || '')) || cat[1];
     if (!deptBox) throw new Error('ไม่เจอช่องแผนก');
+    step = 'เลือกแผนก';
     await typeAndPick(d, deptBox, job.dept);
     /* เลือกแผนกแล้วหน้าอาจโหลดใหม่ ต้องดึง document ใหม่ก่อนทำต่อ */
     await sleep(2500);
@@ -186,6 +190,7 @@
     if (!cat.some(e => (e.value || '').includes(job.dept))) throw new Error('แผนกไม่ติดหลังเลือก (' + job.dept + ')');
     const fields = () => [...d.querySelectorAll('input,textarea,[contenteditable="true"]')]
       .filter(e => vis(e) && !/^(hidden|checkbox|radio|button|submit|file)$/.test(e.type || ''));
+    step = 'เลือกคู่ค้า';
     const fieldNear = label => {
       const l = byText(d, label, '*');
       if (!l) return null;
@@ -197,6 +202,7 @@
     await typeAndPick(d, sup, job.supplier, true);
     await waitFor(() => fields().some(e => e.tagName === 'TEXTAREA' && !/หมายเหตุ/.test(e.placeholder || '') && (e.value || '').length > 8), 8000, 'เลือกคู่ค้าแล้วแต่ที่อยู่ไม่ขึ้น (อาจเลือกผิดหรือไม่ติด)');
     await sleep(1500);
+    step = 'ใส่สินค้า';
     for (let n = 0; n < job.items.length; n++) {
       const it = job.items[n];
       const getRows = () => [...d.querySelectorAll('tr')].filter(x => !x.querySelector('tr') && x.textContent.includes('L/N'));
@@ -217,6 +223,7 @@
       setVal(qty, String(it.qty)); qty.blur();
       await sleep(300);
     }
+    step = 'ใส่หมายเหตุ/วันที่';
     const noteBox = [...d.querySelectorAll('textarea')].find(t => vis(t) && /หมายเหตุ/.test(t.placeholder || ''));
     if (!noteBox) throw new Error('ไม่เจอช่องหมายเหตุ (ไม่แตะช่องที่อยู่)');
     setVal(noteBox, job.note);
@@ -229,17 +236,22 @@
       await sleep(500);
       if (di.value !== job.date) throw new Error('ใส่วันที่ไม่ติด (ช่องแสดง ' + di.value + ' ต้องการ ' + job.date + ')');
     }
+    step = 'บันทึก';
     click(byText(d, 'บันทึก', 'button,a'));
     await waitFor(() => /pr\.php(\?|$)/.test(fr.contentWindow.location.href) && !fr.contentWindow.location.href.includes('manage'),
       20000, 'บันทึกแล้วไม่กลับหน้า list (อาจมีช่องที่ยังไม่ครบ)');
+    saved = true;
     await sleep(1500);
   }
 
   async function sendAndApprove(job) {
+    step = 'เปิดรายการ PR';
     await go(BASE + 'pr.php');
     const d = D();
-    const rowEl = await waitFor(() => [...d.querySelectorAll('tr')].find(r => vis(r) && !r.querySelector('tr') && r.textContent.includes(job.supplier)), 15000, 'ไม่เจอแถว PR');
-    if (!rowEl.textContent.includes('New')) throw new Error('แถวบนสุดไม่ใช่ PR สถานะ New');
+    const rowEl = await waitFor(() => [...d.querySelectorAll('tr')].find(r => vis(r) && !r.querySelector('tr') && /\bNew\b/.test(r.textContent)), 15000, 'ไม่เจอแถว PR สถานะ New');
+    const docNo = (rowEl.textContent.match(/PR[A-Z]{1,4}\d{6,}/) || [''])[0];
+    curDoc = docNo;
+    step = 'เปลี่ยนสถานะเป็น Sent';
     const caret = rowEl.querySelector('.dropdown-toggle,[data-toggle="dropdown"],[data-bs-toggle="dropdown"]');
     click(caret); await sleep(500);
     click(await waitFor(() => byText(d, 'เปลี่ยนสถานะ', 'a,li,span'), 5000, 'ไม่เจอเมนูเปลี่ยนสถานะ'));
@@ -254,33 +266,66 @@
     if (sel.options[sel.selectedIndex].text.trim() !== 'Sent') throw new Error('เลือก Sent ไม่ติด');
     clickBtn(sel, 'เปลี่ยนสถานะ', 'เป็น');
     await sleep(2500);
+    step = 'เลือกเส้นทางอนุมัติ';
     await go(BASE + 'pr.php');
     const d2 = D();
-    const row2 = await waitFor(() => [...d2.querySelectorAll('tr')].find(r => vis(r) && !r.querySelector('tr') && r.textContent.includes(job.supplier) && r.textContent.includes('Sent')), 15000, 'สถานะยังไม่เป็น Sent');
+    const row2 = await waitFor(() => [...d2.querySelectorAll('tr')].find(r => vis(r) && !r.querySelector('tr') && (docNo ? r.textContent.includes(docNo) : true) && /\bSent\b/.test(r.textContent)), 15000, 'สถานะยังไม่เป็น Sent');
     click(byText(row2, 'Select', 'a,button,span'));
     const sel2 = await waitFor(() => [...d2.querySelectorAll('select')].find(s => vis(s) && [...s.options].some(o => o.text.includes(APPROVAL_PATH))), 8000, 'ไม่เจอ approval path');
     setVal(sel2, [...sel2.options].find(o => o.text.includes(APPROVAL_PATH)).value);
     await sleep(500);
     clickBtn(sel2, 'Save');
     await sleep(2500);
+    return docNo;
   }
 
-  let done = 0;
+  const results = [];
+  const p2 = x => String(x).padStart(2, '0');
+  function saveLog(note) {
+    const ok = results.filter(x => x.ok).length;
+    const L = ['PR Water log  ' + new Date().toLocaleString('en-GB'), 'ทั้งหมด ' + JOBS.length + ' ใบ | ทำแล้ว ' + results.length + ' | สำเร็จ ' + ok + ' | ไม่สำเร็จ ' + (results.length - ok)];
+    if (note) L.push(note);
+    L.push('------------------------------------------');
+    results.forEach(x => {
+      const j = x.job;
+      const info = 'แผนก ' + j.dept + ' | คู่ค้า ' + j.supplier + ' | วันที่ ' + (j.date || '-') + ' | ' + j.items.map(t => t.code + ' x' + t.qty).join(', ') + ' | CSV แถว ' + j.rows.join(',');
+      if (x.ok) L.push('[' + x.i + '/' + JOBS.length + '] OK     ' + (x.doc || '-') + ' | ' + info);
+      else L.push('[' + x.i + '/' + JOBS.length + '] FAIL   ขั้น: ' + x.step + ' | สาเหตุ: ' + x.err + (x.url ? ' | หน้า: ' + x.url : '') + (x.saved ? ' | PR ถูกสร้างแล้วค้างในระบบ ' + (x.doc || '') + ' (ตรวจ/ลบก่อนรันซ้ำ)' : ' | ยังไม่ได้สร้าง PR') + ' | ' + info);
+    });
+    const d0 = new Date();
+    const blob = new Blob(['\uFEFF' + L.join('\r\n')], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'PR_Water_log_' + d0.getFullYear() + p2(d0.getMonth() + 1) + p2(d0.getDate()) + '_' + p2(d0.getHours()) + p2(d0.getMinutes()) + '.txt';
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(a.href); }, 3000);
+  }
+
+  const MAX_CONSEC_FAIL = 5;
+  let done = 0, consec = 0, aborted = false;
   for (let i = START_AT - 1; i < JOBS.length; i++) {
     const job = JOBS[i];
-    msg.textContent = 'PR Water: กำลังทำใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.dept + ' ' + (job.date || '') + ' ' + job.items.length + ' รายการ)';
+    msg.textContent = 'PR Water: ใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.dept + ' ' + (job.date || '') + ' ' + job.items.length + ' รายการ)  สำเร็จ ' + done + ' พลาด ' + (results.length - done);
+    const rec = { i: i + 1, job: job, ok: false };
     try {
-      if (!(RESUME && i === START_AT - 1)) await createPR(job);
-      await sendAndApprove(job);
-      done++;
-      console.log('✅ เสร็จบรรทัด', i + 1);
+      if (RESUME && i === START_AT - 1) { saved = true; curDoc = ''; } else await createPR(job);
+      rec.doc = await sendAndApprove(job);
+      rec.ok = true; done++; consec = 0;
+      console.log('✅ ใบที่', i + 1, rec.doc);
     } catch (e) {
-      console.error('❌ หยุดที่บรรทัด', i + 1, e.message);
-      msg.textContent = '❌ หยุดที่บรรทัด ' + (i + 1) + ' : ' + e.message; show(true);
-      alert('หยุดที่บรรทัด ' + (i + 1) + ' (' + job.supplier + '): ' + e.message + '\n\nทำสำเร็จแล้ว ' + done + ' ใบ\nตรวจในระบบก่อนว่าใบนี้ถูกสร้างไปแล้วหรือยัง ก่อนรันต่อด้วย START_AT = ' + (i + 1));
-      return;
+      rec.err = e.message; rec.step = step; rec.saved = saved; rec.doc = curDoc;
+      try { rec.url = fr.contentWindow.location.pathname; } catch (x) {}
+      consec++;
+      console.error('❌ ใบที่', i + 1, step, e.message);
     }
+    results.push(rec);
+    if (consec >= MAX_CONSEC_FAIL) { aborted = true; break; }
   }
+  const failed = results.filter(x => !x.ok);
+  saveLog(aborted ? 'หยุดกลางทาง: พลาดติดกัน ' + MAX_CONSEC_FAIL + ' ใบ ควรตรวจสาเหตุก่อนรันต่อ' : '');
   fr.remove(); bar.remove();
-  alert('เสร็จทั้งหมด ' + done + ' ใบ จาก ' + JOBS.length + ' บรรทัดใน CSV');
+  alert((aborted ? 'หยุดกลางทางเพราะพลาดติดกัน ' + MAX_CONSEC_FAIL + ' ใบ\n' : 'เสร็จ\n') +
+    'สำเร็จ ' + done + ' ใบ | ไม่สำเร็จ ' + failed.length + ' ใบ' +
+    (failed.length ? '\nใบที่พลาด: ' + failed.map(x => x.i).join(', ') : '') +
+    '\n\nบันทึกไฟล์ log (PR_Water_log_....txt) ไว้ในโฟลเดอร์ Downloads แล้ว');
 })();
