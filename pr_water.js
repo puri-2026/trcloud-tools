@@ -1,4 +1,4 @@
-(async () => {
+(() => {
   const APPROVAL_PATH = 'PRWH STOCK';
   const DEFAULT_DEPT = 'TKQC';
   const BASE = location.origin + '/application/expense/';
@@ -99,60 +99,53 @@
     if (c || r.length) { r.push(c); rows.push(r); }
     return rows.filter(x => x.some(v => v.trim()));
   }
-  const csvText = await new Promise(res => {
-    const b = document.createElement('button');
-    b.textContent = '📂 เลือกไฟล์ CSV';
-    b.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:999999;padding:16px 28px;font-size:20px;background:#e33;color:#fff;border:0;border-radius:8px';
-    b.onclick = () => {
-      const i = document.createElement('input'); i.type = 'file'; i.accept = '.csv,.txt';
-      i.onchange = () => i.files[0].text().then(t => { b.remove(); res(t); });
-      i.click();
-    };
-    document.body.appendChild(b);
-  });
-  const [head, ...data] = parseCSV(csvText);
-  const H = head.map(h => h.trim().toLowerCase());
-  const gm = new Map(); const badDates = [];
-  data.forEach((r, ri) => {
-    const o = {}; H.forEach((h, i) => o[h] = (r[i] || '').trim());
-    if (!(o.supplier && o.code)) return;
-    const dept = o.dept || DEFAULT_DEPT;
-    const date = normDate(o.date);
-    if (date === null) { badDates.push('แถว ' + (ri + 2) + ': ' + o.date); return; }
-    const k = [dept, o.supplier, o.note, date].join('|');
-    if (!gm.has(k)) gm.set(k, { dept: dept, supplier: o.supplier, note: o.note, date: date, items: [], rows: [] });
-    gm.get(k).items.push({ code: o.code, qty: o.qty }); gm.get(k).rows.push(ri + 2);
-  });
-  if (badDates.length) { alert('วันที่ในไฟล์ไม่ถูกรูปแบบ (ใช้ วว/ดด/ปปปป เช่น 22/12/2026)\n' + badDates.join('\n')); return; }
-  const JOBS = [...gm.values()];
-  console.log('พบ', JOBS.length, 'ใบ', JOBS);
-  if (!JOBS.length) { alert('ไม่พบข้อมูลใน CSV (เช็คหัวคอลัมน์: project,supplier,note,code,qty)'); return; }
-  const ans = (prompt('พบ ' + JOBS.length + ' ใบ\nเริ่มจากบรรทัดที่เท่าไหร่ (ว่าง = 1)\nถ้าบรรทัดนั้นสร้าง PR ไปแล้วค้างสถานะ New ให้ใส่ r ต่อท้าย เช่น 1r\nถ้าค้างหลายใบติดกัน ใส่ r ตามด้วยจำนวนใบ เช่น 1r3', '1') || '1').trim();
-  const mm = ans.match(/^(\d+)\s*(r(\d*))?$/i);
-  if (!mm) { alert('รูปแบบไม่ถูกต้อง'); return; }
-  const START_AT = Math.max(1, parseInt(mm[1], 10));
-  const RESUME_N = mm[2] ? (parseInt(mm[3], 10) || 1) : 0;
 
-  const bar = document.createElement('div');
-  bar.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:100000;background:#222;color:#fff;font:14px sans-serif;padding:8px 12px;border-radius:8px;box-shadow:0 2px 10px #0008;display:flex;gap:10px;align-items:center;max-width:70vw';
-  const msg = document.createElement('span');
-  const eye = document.createElement('button');
-  eye.textContent = '👁 ดู';
-  eye.style.cssText = 'cursor:pointer;border:0;border-radius:6px;padding:4px 10px';
-  bar.appendChild(msg); bar.appendChild(eye);
-  document.body.appendChild(bar);
+  /* ===== ล้างของเก่า ===== */
+  ['prWaterPanel', 'prWaterFrame'].forEach(id => { const o = document.getElementById(id); if (o) o.remove(); });
+
+  /* ===== ความจำ (กันทำซ้ำ) ===== */
+  const MEM_KEY = 'PR_WATER_DONE';
+  const memGet = () => { try { return JSON.parse(localStorage.getItem(MEM_KEY) || '{}'); } catch (e) { return {}; } };
+  const memSet = o => { try { localStorage.setItem(MEM_KEY, JSON.stringify(o)); } catch (e) {} };
+  const jobKey = j => [j.dept, j.project || '', j.supplier, j.note, j.date, j.items.map(t => t.code + ':' + t.qty + ':' + (t.unit || '')).join(',')].join('|');
+
+  /* ===== ฟอร์ม ===== */
+  const mk = (tag, css, txt) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (txt) e.textContent = txt; return e; };
+  const panel = mk('div', 'position:fixed;top:0;left:0;right:0;z-index:100001;background:#d3d3d3;border-left:6px solid #d00;padding:8px 14px 10px;font:14px sans-serif;color:#000;box-shadow:0 2px 8px #0006');
+  panel.id = 'prWaterPanel';
+  const fileIn = mk('input'); fileIn.type = 'file'; fileIn.accept = '.csv,.txt';
+  const startIn = mk('input', 'width:50px'); startIn.type = 'number'; startIn.min = '1'; startIn.value = '1';
+  const skipIn = mk('input', 'width:50px'); skipIn.type = 'number'; skipIn.min = '0'; skipIn.value = '0';
+  const fileLine = mk('div', 'margin-top:4px', 'เลือกไฟล์ CSV: '); fileLine.appendChild(fileIn);
+  const optLine = mk('div', 'margin-top:6px');
+  optLine.append('เริ่มจากใบที่ ', startIn, '    ข้ามการสร้าง (PR ค้างสถานะ New อยู่แล้ว) ', skipIn, ' ใบ');
+  const btn = t => mk('button', 'padding:3px 10px;cursor:pointer', t);
+  const startBtn = btn('เริ่มทำทั้งหมด'), stopBtn = btn('หยุด'), clearBtn = btn('ล้างความจำ'), eyeBtn = btn('👁 ดู'), closeBtn = btn('✕ ปิด');
+  const btnLine = mk('div', 'margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap');
+  const memInfo = mk('span', 'margin-left:8px;color:#333');
+  btnLine.append(startBtn, stopBtn, clearBtn, eyeBtn, closeBtn, memInfo);
+  const statusEl = mk('div', 'margin-top:6px;font-weight:bold', 'พร้อมทำงาน');
+  panel.append(mk('div', 'font-weight:bold;font-size:15px', 'สร้างใบขอซื้อ (PR) จากไฟล์ CSV'), fileLine, optLine, btnLine, statusEl);
+  document.body.appendChild(panel);
+  const refreshMem = () => { memInfo.textContent = 'ความจำ: ทำสำเร็จไว้แล้ว ' + Object.keys(memGet()).length + ' ใบ'; };
+  refreshMem();
+  const setStatus = t => { statusEl.textContent = t; };
+
+  /* ===== iframe ทำงานเบื้องหลัง ===== */
   const fr = document.createElement('iframe');
+  fr.id = 'prWaterFrame';
   document.body.appendChild(fr);
-  const SC = Math.min(1, (innerWidth - 10) / 1500);
   let shown = false;
   function show(on) {
     shown = on;
+    const ph = panel.offsetHeight || 120;
+    const SC = Math.min(1, (innerWidth - 10) / 1500);
     fr.style.cssText = on
-      ? 'position:fixed;top:0;left:0;width:1500px;height:' + Math.floor(innerHeight / SC) + 'px;transform-origin:0 0;transform:scale(' + SC + ');z-index:99999;background:#fff;border:3px solid #e33;box-shadow:0 0 30px #000'
+      ? 'position:fixed;top:' + ph + 'px;left:0;width:1500px;height:' + Math.floor((innerHeight - ph) / SC) + 'px;transform-origin:0 0;transform:scale(' + SC + ');z-index:99999;background:#fff;border:3px solid #e33;box-shadow:0 0 30px #000'
       : 'position:fixed;top:0;left:-20000px;width:1500px;height:900px;border:0';
-    eye.textContent = on ? '🙈 ซ่อน' : '👁 ดู';
+    eyeBtn.textContent = on ? '🙈 ซ่อน' : '👁 ดู';
   }
-  eye.onclick = () => show(!shown);
+  eyeBtn.onclick = () => show(!shown);
   show(false);
   const hook = () => { try { fr.contentWindow.confirm = () => true; fr.contentWindow.alert = () => {}; } catch (e) {} };
   fr.addEventListener('load', hook);
@@ -163,7 +156,6 @@
     await waitFor(() => D() && D().readyState === 'complete' && D().body, 20000, 'โหลดหน้าไม่สำเร็จ');
     hook(); await sleep(800);
   }
-
   let step = '', saved = false, curDoc = '', emp = '';
   async function createPR(job) {
     step = 'เปิดฟอร์มใหม่'; saved = false; curDoc = '';
@@ -217,6 +209,23 @@
       const inputs = [await waitFor(() => [...r.querySelectorAll('input,select')].filter(e => vis(e) && e.type !== 'hidden')[0], 6000, 'ไม่เจอช่องรหัสสินค้า')];
       await typeAndPick(d, inputs[0], it.code);
       await sleep(800);
+      const unitRe = /^\s*\d+[.,]?\d*\s*[^\d\s]/;
+      const unitSels = () => [...r.querySelectorAll('select')].filter(e => vis(e) && e !== inputs[0] && e.options.length >= 2 && [...e.options].some(o => unitRe.test(o.text)));
+      let us = null;
+      try { us = await waitFor(() => unitSels()[0], it.unit ? 5000 : 2500, 'x'); } catch (e) { us = null; }
+      if (us) {
+        const ops = [...us.options];
+        const want = it.unit ? ops.find(o => o.text.includes(it.unit))
+          : (ops.find(o => /กล่อง/.test(o.text)) || ops.find(o => /หัว/.test(o.text)));
+        if (it.unit && !want) throw new Error('ไม่เจอหน่วย "' + it.unit + '" (มีให้เลือก: ' + ops.map(o => o.text.trim()).join(' / ') + ')');
+        if (want && us.selectedIndex !== want.index) {
+          us.focus(); us.selectedIndex = want.index; setVal(us, want.value);
+          try { const jq = fr.contentWindow.jQuery; if (jq) jq(us).val(want.value).trigger('change'); } catch (e) {}
+          await sleep(600);
+          if (us.options[us.selectedIndex].text.trim() !== want.text.trim()) throw new Error('เลือกหน่วยไม่ติด (ช่องแสดง ' + us.options[us.selectedIndex].text.trim() + ')');
+        }
+        if (want) it.unitUsed = want.text.trim();
+      }
       const qty = [...r.querySelectorAll('input')].filter(e => vis(e) && e !== inputs[0])
         .find(e => /qty|amount|quan|จำนวน/i.test((e.name || '') + (e.id || '')))
         || [...r.querySelectorAll('input')].filter(e => vis(e) && e !== inputs[0] && /^[\d.,]*$/.test(e.value))[0];
@@ -261,15 +270,22 @@
     step = 'เปลี่ยนสถานะเป็น Sent';
     click(caretOf(rowEl)); await sleep(500);
     click(await waitFor(() => byText(d, 'เปลี่ยนสถานะ', 'a,li,span'), 5000, 'ไม่เจอเมนูเปลี่ยนสถานะ'));
-    const lab = await waitFor(() => byText(d, 'เปลี่ยนสถานะเป็น', 'div,span,label,p,h4,h5,td'), 8000, 'ไม่เจอหน้าต่างเปลี่ยนสถานะ');
-    let box = lab; while (box && !box.querySelector('select')) box = box.parentElement;
-    if (!box) throw new Error('ไม่เจอ dropdown ในหน้าต่างเปลี่ยนสถานะ');
-    const sel = box.querySelector('select');
+    /* รอจนหน้าต่างเปลี่ยนสถานะโหลดตัวเลือกครบ (ตัวเลือกอาจมาทีหลังหน้าต่าง) */
+    const hasSent = s => s && [...s.options].some(o => o.text.trim() === 'Sent');
+    const sel = await waitFor(() => {
+      const lab = byText(d, 'เปลี่ยนสถานะเป็น', 'div,span,label,p,h4,h5,td');
+      let box = lab; while (box && !box.querySelector('select')) box = box.parentElement;
+      const s = box && box.querySelector('select');
+      if (hasSent(s)) return s;
+      return [...d.querySelectorAll('.modal select,[role="dialog"] select')].find(x => vis(x) && hasSent(x));
+    }, 12000, 'ไม่มีตัวเลือก Sent ในหน้าต่างเปลี่ยนสถานะ (หน้าต่างอาจยังโหลดไม่เสร็จ)');
     const opt = [...sel.options].find(o => o.text.trim() === 'Sent');
-    if (!opt) throw new Error('ไม่มีตัวเลือก Sent');
+    sel.focus();
+    sel.selectedIndex = opt.index;
     setVal(sel, opt.value);
-    await sleep(400);
-    if (sel.options[sel.selectedIndex].text.trim() !== 'Sent') throw new Error('เลือก Sent ไม่ติด');
+    try { const jq = fr.contentWindow.jQuery; if (jq) jq(sel).val(opt.value).trigger('change'); } catch (e) {}
+    await sleep(500);
+    if (sel.options[sel.selectedIndex].text.trim() !== 'Sent') throw new Error('เลือก Sent ไม่ติด (ช่องแสดง ' + sel.options[sel.selectedIndex].text.trim() + ')');
     clickBtn(sel, 'เปลี่ยนสถานะ', 'เป็น');
     await sleep(2500);
     step = 'เลือกเส้นทางอนุมัติ';
@@ -285,18 +301,22 @@
     return docNo;
   }
 
-  const results = [];
+
+  /* ===== log + ตัวทำงานหลัก ===== */
+  let JOBS = [], results = [], stopFlag = false, running = false;
   const p2 = x => String(x).padStart(2, '0');
   function saveLog(note) {
-    const ok = results.filter(x => x.ok).length;
-    const L = ['PR Water log  ' + new Date().toLocaleString('en-GB'), 'ทั้งหมด ' + JOBS.length + ' ใบ | ทำแล้ว ' + results.length + ' | สำเร็จ ' + ok + ' | ไม่สำเร็จ ' + (results.length - ok)];
+    const okN = results.filter(x => x.ok && !x.skip).length, skN = results.filter(x => x.skip).length, failN = results.filter(x => !x.ok).length;
+    const L = ['PR Water log  ' + new Date().toLocaleString('en-GB'), 'ทั้งหมด ' + JOBS.length + ' ใบ | ทำแล้ว ' + results.length + ' | สำเร็จ ' + okN + ' | ข้าม(เคยทำแล้ว) ' + skN + ' | ไม่สำเร็จ ' + failN];
     if (note) L.push(note);
     L.push('------------------------------------------');
     results.forEach(x => {
       const j = x.job;
-      const info = 'แผนก ' + j.dept + ' | คู่ค้า ' + j.supplier + ' | วันที่ ' + (j.date || '-') + ' | ' + j.items.map(t => t.code + ' x' + t.qty).join(', ') + ' | CSV แถว ' + j.rows.join(',');
-      if (x.ok) L.push('[' + x.i + '/' + JOBS.length + '] OK     ' + (x.doc || '-') + ' | ' + info);
-      else L.push('[' + x.i + '/' + JOBS.length + '] FAIL   ขั้น: ' + x.step + ' | สาเหตุ: ' + x.err + (x.url ? ' | หน้า: ' + x.url : '') + (x.saved ? ' | PR ถูกสร้างแล้วค้างในระบบ ' + (x.doc || '') + ' (ตรวจ/ลบก่อนรันซ้ำ)' : ' | ยังไม่ได้สร้าง PR') + ' | ' + info);
+      const info = 'แผนก ' + j.dept + (j.project ? ' | project ' + j.project : '') + ' | คู่ค้า ' + j.supplier + ' | วันที่ ' + (j.date || '-') + ' | ' + j.items.map(t => t.code + ' x' + t.qty + (t.unitUsed ? ' ' + t.unitUsed : (t.unit ? ' ' + t.unit : ''))).join(', ') + ' | CSV แถว ' + j.rows.join(',');
+      const tag = '[' + x.i + '/' + JOBS.length + '] ';
+      if (x.skip) L.push(tag + 'SKIP   เคยทำสำเร็จแล้ว ' + (x.doc || '') + ' | ' + info);
+      else if (x.ok) L.push(tag + 'OK     ' + (x.doc || '-') + ' | ' + info);
+      else L.push(tag + 'FAIL   ขั้น: ' + x.step + ' | สาเหตุ: ' + x.err + (x.url ? ' | หน้า: ' + x.url : '') + (x.saved ? ' | PR ถูกสร้างแล้วค้างในระบบ ' + (x.doc || '') + ' (ตรวจ/ลบก่อนรันซ้ำ)' : ' | ยังไม่ได้สร้าง PR') + ' | ' + info);
     });
     const d0 = new Date();
     const blob = new Blob(['\uFEFF' + L.join('\r\n')], { type: 'text/plain;charset=utf-8' });
@@ -307,31 +327,74 @@
     setTimeout(() => { a.remove(); URL.revokeObjectURL(a.href); }, 3000);
   }
 
-  const MAX_CONSEC_FAIL = 5;
-  let done = 0, consec = 0, aborted = false;
-  for (let i = START_AT - 1; i < JOBS.length; i++) {
-    const job = JOBS[i];
-    msg.textContent = 'PR Water: ใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.dept + ' ' + (job.date || '') + ' ' + job.items.length + ' รายการ)  สำเร็จ ' + done + ' พลาด ' + (results.length - done);
-    const rec = { i: i + 1, job: job, ok: false };
-    try {
-      if (i >= START_AT - 1 && i < START_AT - 1 + RESUME_N) { saved = true; curDoc = ''; } else await createPR(job);
-      rec.doc = await sendAndApprove(job);
-      rec.ok = true; done++; consec = 0;
-      console.log('✅ ใบที่', i + 1, rec.doc);
-    } catch (e) {
-      rec.err = e.message; rec.step = step; rec.saved = saved; rec.doc = curDoc;
-      try { rec.url = fr.contentWindow.location.pathname; } catch (x) {}
-      consec++;
-      console.error('❌ ใบที่', i + 1, step, e.message);
+  async function run(csvText, START_AT, SKIP_N) {
+    const [head, ...data] = parseCSV(csvText);
+    if (!head) { alert('ไฟล์ว่าง'); return; }
+    const H = head.map(h => h.trim().toLowerCase());
+    const gm = new Map(); const badDates = [];
+    data.forEach((r, ri) => {
+      const o = {}; H.forEach((h, i) => o[h] = (r[i] || '').trim());
+      if (!(o.supplier && o.code)) return;
+      const dept = o.dept || DEFAULT_DEPT;
+      const date = normDate(o.date);
+      if (date === null) { badDates.push('แถว ' + (ri + 2) + ': ' + o.date); return; }
+      const k = [dept, o.supplier, o.note, date, o.project || ''].join('|');
+      if (!gm.has(k)) gm.set(k, { dept: dept, project: o.project || '', supplier: o.supplier, note: o.note, date: date, items: [], rows: [] });
+      gm.get(k).items.push({ code: o.code, qty: o.qty, unit: o.unit || '' }); gm.get(k).rows.push(ri + 2);
+    });
+    if (badDates.length) { alert('วันที่ในไฟล์ไม่ถูกรูปแบบ (ใช้ วว/ดด/ปปปป เช่น 22/12/2026)\n' + badDates.join('\n')); return; }
+    JOBS = [...gm.values()]; results = []; stopFlag = false;
+    if (!JOBS.length) { alert('ไม่พบข้อมูลใน CSV (หัวคอลัมน์ต้องมี: supplier,note,code,qty,date)'); return; }
+    const MAX_CONSEC_FAIL = 5;
+    let done = 0, skipped = 0, consec = 0, aborted = '';
+    for (let i = START_AT - 1; i < JOBS.length; i++) {
+      if (stopFlag) { aborted = 'หยุดโดยผู้ใช้'; break; }
+      const job = JOBS[i];
+      const rec = { i: i + 1, job: job, ok: false };
+      const key = jobKey(job);
+      const mem = memGet();
+      if (mem[key]) { rec.ok = true; rec.skip = true; rec.doc = mem[key] === '-' ? '' : mem[key]; results.push(rec); skipped++; continue; }
+      setStatus('ใบที่ ' + (i + 1) + ' / ' + JOBS.length + '  (' + job.dept + ' ' + (job.date || '') + ' ' + job.items.length + ' รายการ)   สำเร็จ ' + done + ' | พลาด ' + (results.filter(x => !x.ok).length) + ' | ข้าม ' + skipped);
+      try {
+        if (i >= START_AT - 1 && i < START_AT - 1 + SKIP_N) { saved = true; curDoc = ''; } else await createPR(job);
+        rec.doc = await sendAndApprove(job);
+        rec.ok = true; done++; consec = 0;
+        const m2 = memGet(); m2[key] = rec.doc || '-'; memSet(m2); refreshMem();
+        console.log('✅ ใบที่', i + 1, rec.doc);
+      } catch (e) {
+        rec.err = e.message; rec.step = step; rec.saved = saved; rec.doc = curDoc;
+        try { rec.url = fr.contentWindow.location.pathname; } catch (x) {}
+        consec++;
+        console.error('❌ ใบที่', i + 1, step, e.message);
+      }
+      results.push(rec);
+      if (consec >= MAX_CONSEC_FAIL) { aborted = 'พลาดติดกัน ' + MAX_CONSEC_FAIL + ' ใบ ควรตรวจสาเหตุก่อนรันต่อ'; break; }
     }
-    results.push(rec);
-    if (consec >= MAX_CONSEC_FAIL) { aborted = true; break; }
+    const failed = results.filter(x => !x.ok);
+    saveLog(aborted ? 'หยุดกลางทาง: ' + aborted : '');
+    setStatus((aborted ? 'หยุดกลางทาง (' + aborted + ')  ' : 'เสร็จแล้ว  ') + 'สำเร็จ ' + done + ' | ข้าม ' + skipped + ' | ไม่สำเร็จ ' + failed.length);
+    alert((aborted ? 'หยุดกลางทาง: ' + aborted + '\n' : 'เสร็จ\n') +
+      'สำเร็จ ' + done + ' ใบ | ข้าม(เคยทำแล้ว) ' + skipped + ' ใบ | ไม่สำเร็จ ' + failed.length + ' ใบ' +
+      (failed.length ? '\nใบที่พลาด: ' + failed.map(x => x.i).join(', ') : '') +
+      '\n\nบันทึกไฟล์ log (PR_Water_log_....txt) ไว้ในโฟลเดอร์ Downloads แล้ว');
   }
-  const failed = results.filter(x => !x.ok);
-  saveLog(aborted ? 'หยุดกลางทาง: พลาดติดกัน ' + MAX_CONSEC_FAIL + ' ใบ ควรตรวจสาเหตุก่อนรันต่อ' : '');
-  fr.remove(); bar.remove();
-  alert((aborted ? 'หยุดกลางทางเพราะพลาดติดกัน ' + MAX_CONSEC_FAIL + ' ใบ\n' : 'เสร็จ\n') +
-    'สำเร็จ ' + done + ' ใบ | ไม่สำเร็จ ' + failed.length + ' ใบ' +
-    (failed.length ? '\nใบที่พลาด: ' + failed.map(x => x.i).join(', ') : '') +
-    '\n\nบันทึกไฟล์ log (PR_Water_log_....txt) ไว้ในโฟลเดอร์ Downloads แล้ว');
+
+  startBtn.onclick = async () => {
+    if (running) return;
+    const f = fileIn.files && fileIn.files[0];
+    if (!f) { alert('เลือกไฟล์ CSV ก่อนนะคะ'); return; }
+    running = true; startBtn.disabled = true; stopFlag = false;
+    try {
+      await run(await f.text(), Math.max(1, parseInt(startIn.value, 10) || 1), Math.max(0, parseInt(skipIn.value, 10) || 0));
+    } catch (e) {
+      console.error(e); setStatus('ผิดพลาด: ' + e.message); alert('ผิดพลาด: ' + e.message);
+    }
+    running = false; startBtn.disabled = false;
+  };
+  stopBtn.onclick = () => { stopFlag = true; if (running) setStatus('จะหยุดหลังทำใบนี้เสร็จ...'); };
+  clearBtn.onclick = () => {
+    if (running) { alert('กำลังทำงานอยู่ กดหยุดก่อนนะคะ'); return; }
+    if (confirm('ล้างความจำใบที่เคยทำสำเร็จทั้งหมด? (ไฟล์เดิมจะทำซ้ำได้อีก)')) { memSet({}); refreshMem(); }
+  };
+  closeBtn.onclick = () => { stopFlag = true; panel.remove(); fr.remove(); };
 })();
