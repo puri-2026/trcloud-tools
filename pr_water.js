@@ -253,7 +253,7 @@
     step = 'ใส่หมายเหตุ/วันที่';
     const noteBox = [...d.querySelectorAll('textarea')].find(t => vis(t) && /หมายเหตุ/.test(t.placeholder || ''));
     if (!noteBox) throw new Error('ไม่เจอช่องหมายเหตุ (ไม่แตะช่องที่อยู่)');
-    setVal(noteBox, job.note);
+    setVal(noteBox, job.noSup ? ((job.note ? job.note + ' | ' : '') + 'ซัพที่ระบุ: ' + job.supplier) : job.note);
     if (job.date) {
       const dl = byText(d, 'วันที่เอกสาร', 'div,span,label,td');
       let db = dl; while (db && !db.querySelector('input')) db = db.parentElement;
