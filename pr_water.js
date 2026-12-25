@@ -1,6 +1,7 @@
 (() => {
   const APPROVAL_PATH = 'PRWH STOCK';
   const DEFAULT_DEPT = 'TKQC';
+  const NOSUP_TEXT = 'หาค่าซัพไม่ได้';
   const BASE = location.origin + '/application/expense/';
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
@@ -198,9 +199,19 @@
     };
     const sup = fieldNear('องค์กร') || fieldNear('รหัสคู่ค้า') || fields().find(e => /ใส่ชื่อเต็ม|ค้นหา/.test(e.placeholder || ''));
     if (!sup) throw new Error('ไม่เจอช่ององค์กร/รหัสคู่ค้า | ช่องที่เห็น: ' + fields().slice(0, 14).map(e => (e.name || e.id || '-') + '/' + (e.placeholder || '-') + '/' + (e.type || e.tagName)).join(' ; '));
-    await typeAndPick(d, sup, job.supplier, true);
-    await waitFor(() => fields().some(e => e.tagName === 'TEXTAREA' && !/หมายเหตุ/.test(e.placeholder || '') && (e.value || '').length > 8), 8000, 'เลือกคู่ค้าแล้วแต่ที่อยู่ไม่ขึ้น (อาจเลือกผิดหรือไม่ติด)');
-    await sleep(1500);
+    job.noSup = false;
+    try {
+      await typeAndPick(d, sup, job.supplier, true);
+      await waitFor(() => fields().some(e => e.tagName === 'TEXTAREA' && !/หมายเหตุ/.test(e.placeholder || '') && (e.value || '').length > 8), 8000, 'เลือกคู่ค้าแล้วแต่ที่อยู่ไม่ขึ้น (อาจเลือกผิดหรือไม่ติด)');
+      await sleep(1500);
+    } catch (e) {
+      /* หาองค์กรไม่ได้ -> ใส่ข้อความแทน แล้วทำขั้นต่อไป */
+      job.noSup = true;
+      sup.focus(); setVal(sup, ''); setVal(sup, NOSUP_TEXT);
+      sup.dispatchEvent(new fr.contentWindow.Event('blur'));
+      try { sup.blur(); } catch (x) {}
+      await sleep(800);
+    }
     step = 'ใส่สินค้า';
     for (let n = 0; n < job.items.length; n++) {
       const it = job.items[n];
@@ -323,13 +334,13 @@
 
 
   /* ===== log + ตัวทำงานหลัก ===== */
-  let JOBS = [], results = [], stopFlag = false, running = false, jobState = [], jobDoc = [], jobErr = [], jobRetry = [];
+  let JOBS = [], results = [], stopFlag = false, running = false, jobState = [], jobDoc = [], jobErr = [], jobRetry = [], noSupList = [];
   function renderList() {
     listEl.textContent = '';
     JOBS.forEach((j, i) => {
       const ic = { run: '⏳', ok: '✅', skip: '⏭', fail: '❌' }[jobState[i]] || '▫️';
       const row = mk('div', jobState[i] === 'run' ? 'background:#fff3b0;font-weight:bold' : (jobState[i] === 'fail' ? 'color:#b00' : ''),
-        (jobRetry[i] ? '🔁' : '') + ic + ' ' + (i + 1) + '. ' + (j.project ? j.project + ' · ' : '') + j.supplier + ' · ' + j.items.length + ' รายการ' + (jobDoc[i] ? ' · ' + jobDoc[i] : '') + (jobState[i] === 'fail' && jobErr[i] ? '  — ' + jobErr[i] : ''));
+        (jobRetry[i] ? '🔁' : '') + ic + (j.noSup ? '⚠' : '') + ' ' + (i + 1) + '. ' + (j.project ? j.project + ' · ' : '') + j.supplier + ' · ' + j.items.length + ' รายการ' + (jobDoc[i] ? ' · ' + jobDoc[i] : '') + (jobState[i] === 'fail' && jobErr[i] ? '  — ' + jobErr[i] : ''));
       listEl.appendChild(row);
       if (jobState[i] === 'run' && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
     });
@@ -339,6 +350,7 @@
     const okN = results.filter(x => x.ok && !x.skip).length, skN = results.filter(x => x.skip).length, failN = results.filter(x => !x.ok).length;
     const L = ['PR Water log  ' + new Date().toLocaleString('en-GB'), 'ทั้งหมด ' + JOBS.length + ' ใบ | ทำแล้ว ' + results.length + ' | สำเร็จ ' + okN + ' | ข้าม(เคยทำแล้ว) ' + skN + ' | ไม่สำเร็จ ' + failN];
     if (retryTotal) L.push('รันซ้ำใบที่เคยติด ' + retryTotal + ' ใบ → ผ่านแล้ว ' + retryPass + ' ใบ | ติดอีก ' + retryFailList.length + ' ใบ' + (retryFailList.length ? ' (' + retryFailList.join(', ') + ')' : ''));
+    if (noSupList.length) L.push('⚠ หาค่าซัพไม่ได้ ' + noSupList.length + ' ใบ (ใส่ "' + NOSUP_TEXT + '" แทน): ' + noSupList.join(', '));
     if (note) L.push(note);
     L.push('------------------------------------------');
     const fails = results.filter(x => !x.ok);
@@ -352,8 +364,8 @@
       const info = 'แผนก ' + j.dept + (j.project ? ' | project ' + j.project : '') + ' | คู่ค้า ' + j.supplier + ' | วันที่ ' + (j.date || '-') + ' | ' + j.items.map(t => t.code + ' x' + t.qty + (t.unitUsed ? ' ' + t.unitUsed : (t.unit ? ' ' + t.unit : ''))).join(', ') + ' | CSV แถว ' + j.rows.join(',');
       const tag = '[' + x.i + '/' + JOBS.length + '] ' + (x.retry ? '[รันซ้ำ] ' : '') + (x.note ? '(' + x.note + ') ' : '');
       if (x.skip) L.push(tag + 'SKIP   เคยทำสำเร็จแล้ว ' + (x.doc || '') + ' | ' + info);
-      else if (x.ok) L.push(tag + 'OK     ' + (x.doc || '-') + ' | ' + info);
-      else L.push(tag + 'FAIL   คู่ค้า: ' + j.supplier + ' | ขั้น: ' + x.step + ' | สาเหตุ: ' + x.err + (x.url ? ' | หน้า: ' + x.url : '') + (x.saved ? ' | PR ถูกสร้างแล้วค้างในระบบ ' + (x.doc || '') + ' (ตรวจ/ลบก่อนรันซ้ำ)' : ' | ยังไม่ได้สร้าง PR') + ' | ' + info);
+      else if (x.ok) L.push(tag + 'OK     ' + (x.doc || '-') + ' | ' + info + (x.warn ? ' | ⚠ ' + x.warn : ''));
+      else L.push(tag + 'FAIL   คู่ค้า: ' + j.supplier + ' | ขั้น: ' + x.step + ' | สาเหตุ: ' + x.err + (x.url ? ' | หน้า: ' + x.url : '') + (x.saved ? ' | PR ถูกสร้างแล้วค้างในระบบ ' + (x.doc || '') + ' (ตรวจ/ลบก่อนรันซ้ำ)' : ' | ยังไม่ได้สร้าง PR') + ' | ' + info + (x.warn ? ' | ⚠ ' + x.warn : ''));
     });
     const d0 = new Date();
     const blob = new Blob(['\uFEFF' + L.join('\r\n')], { type: 'text/plain;charset=utf-8' });
@@ -381,7 +393,7 @@
       gm.get(k).items.push({ code: o.code, qty: o.qty, unit: o.unit || '' }); gm.get(k).rows.push(ri + 2);
     });
     if (badDates.length) { alert('วันที่ในไฟล์ไม่ถูกรูปแบบ (ใช้ วว/ดด/ปปปป เช่น 22/12/2026)\n' + badDates.join('\n')); return; }
-    JOBS = [...gm.values()]; results = []; stopFlag = false; jobState = JOBS.map(() => ''); jobDoc = []; jobErr = []; jobRetry = [];
+    JOBS = [...gm.values()]; results = []; stopFlag = false; jobState = JOBS.map(() => ''); jobDoc = []; jobErr = []; jobRetry = []; noSupList = [];
     if (!JOBS.length) { alert('ไม่พบข้อมูลใน CSV (หัวคอลัมน์ต้องมี: supplier,note,code,qty,date)'); return; }
     renderList(); show(true);
     retryTotal = 0; retryPass = 0; retryFailList = [];
@@ -423,15 +435,17 @@
         if (rec.retry) retryFailList.push(job.supplier);
         console.error('❌ ใบที่', i + 1, step, e.message);
       }
+      if (job.noSup) { rec.warn = 'หาค่าซัพไม่ได้ จึงใส่ "' + NOSUP_TEXT + '" แทน (supplier ใน CSV: ' + job.supplier + ')'; noSupList.push(job.supplier); }
       results.push(rec); renderList();
       if (stopChk.checked && consec >= MAX_CONSEC_FAIL) { aborted = 'พลาดติดกัน ' + MAX_CONSEC_FAIL + ' ใบ ควรตรวจสาเหตุก่อนรันต่อ'; break; }
     }
     const failed = results.filter(x => !x.ok);
     if (!failed.length && !aborted) show(false);
     saveLog(aborted ? 'หยุดกลางทาง: ' + aborted : '');
-    setStatus((aborted ? 'หยุดกลางทาง (' + aborted + ')  ' : 'เสร็จแล้ว  ') + 'สำเร็จ ' + done + ' | ข้าม ' + skipped + ' | ไม่สำเร็จ ' + failed.length + (retryTotal ? '  |  ใบที่เคยติด ' + retryTotal + ': ผ่าน ' + retryPass + ' ติดอีก ' + retryFailList.length : ''));
+    setStatus((aborted ? 'หยุดกลางทาง (' + aborted + ')  ' : 'เสร็จแล้ว  ') + 'สำเร็จ ' + done + ' | ข้าม ' + skipped + ' | ไม่สำเร็จ ' + failed.length + (noSupList.length ? '  |  หาซัพไม่ได้ ' + noSupList.length : '') + (retryTotal ? '  |  ใบที่เคยติด ' + retryTotal + ': ผ่าน ' + retryPass + ' ติดอีก ' + retryFailList.length : ''));
     alert((aborted ? 'หยุดกลางทาง: ' + aborted + '\n' : 'เสร็จ\n') +
       'สำเร็จ ' + done + ' ใบ | ข้าม(เคยทำแล้ว) ' + skipped + ' ใบ | ไม่สำเร็จ ' + failed.length + ' ใบ' +
+      (noSupList.length ? '\n\n⚠ หาค่าซัพไม่ได้ ' + noSupList.length + ' ใบ (ใส่ "' + NOSUP_TEXT + '" แทนแล้วทำต่อ):\n  ' + noSupList.join('\n  ') : '') +
       (retryTotal ? '\n\nรันซ้ำใบที่เคยติด ' + retryTotal + ' ใบ: ผ่านแล้ว ' + retryPass + ' ใบ | ติดอีก ' + retryFailList.length + ' ใบ' : '') +
       (failed.length ? '\nใบที่พลาด:\n' + failed.map(x => '  ' + x.i + ' - ' + x.job.supplier).join('\n') : '') +
       '\n\nบันทึกไฟล์ log (PR_Water_log_....txt) ไว้ในโฟลเดอร์ Downloads แล้ว');
